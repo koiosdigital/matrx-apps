@@ -28,6 +28,7 @@ jobs:
           done
 
   publish:
+    concurrency: matrx-catalog-publish
     needs: check
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -52,13 +53,18 @@ jobs:
             app=$(basename "$(dirname "$d")")
             pnpm exec matrx bundle "apps/$app" -o "dist/$app"
           done
-      - name: Upload bundles to R2 (unversioned — replace in place at apps/<id>/)
+      - run: node scripts/catalog.mjs
+      - name: Upload immutable bundles and legacy paths
         run: |
           set -e
           for d in apps/*/manifest.json; do
             app=$(basename "$(dirname "$d")")
             id=$(node -p "require('./dist/$app/manifest.json').id")
             echo "::group::upload $id"
+            revision=$(cat "dist/$app/revision")
+            aws s3 cp "dist/$app/bundle.js" \
+              "s3://kd-matrx-apps/releases/$id/$revision/bundle.js" \
+              --endpoint-url "$R2_ENDPOINT" --content-type application/javascript
             aws s3 cp "dist/$app/bundle.js" \
               "s3://kd-matrx-apps/apps/$id/bundle.js" \
               --endpoint-url "$R2_ENDPOINT" --content-type application/javascript
@@ -67,6 +73,10 @@ jobs:
               --endpoint-url "$R2_ENDPOINT" --content-type application/json
             echo "::endgroup::"
           done
+      - name: Publish the index after every referenced bundle exists
+        run: |
+          aws s3 cp dist/catalog-v1.json "s3://kd-matrx-apps/catalog-v1.json" \
+            --endpoint-url "$R2_ENDPOINT" --content-type application/json
       - name: Remove apps deleted from the repo
         run: |
           set -e
